@@ -5,6 +5,8 @@
 
 pub mod discovery;
 pub mod stun_client;
+pub mod coordination_server;
 
 pub use discovery::*;
 pub use stun_client::*;
+pub use coordination_server::*;

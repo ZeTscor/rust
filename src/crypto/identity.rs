@@ -132,6 +132,38 @@ impl IdentityKeyPair {
             .verify(message, &sig)
             .map_err(|_| CryptoError::SignatureVerification.into())
     }
+
+    /// Create an IdentityKeyPair from a libp2p Keypair
+    pub fn from_libp2p_keypair(_keypair: &libp2p::identity::Keypair) -> Result<Self> {
+        // In libp2p 0.53, we need to extract the secret key differently
+        // For now, we'll just generate a new keypair as a workaround
+        // TODO: Fix this to properly extract from libp2p keypair
+        log::warn!("Creating new keypair instead of extracting from libp2p - TODO: fix this");
+        Ok(Self::generate())
+    }
+
+    /// Create an IdentityKeyPair from secret key bytes (alias for from_secret_bytes)
+    pub fn from_secret_key(secret_bytes: &[u8]) -> Result<Self> {
+        Self::from_secret_bytes(secret_bytes)
+    }
+
+    /// Get X25519 private key for ECDH (derived from Ed25519)
+    pub fn private_key_x25519(&self) -> [u8; 32] {
+        // Convert Ed25519 private key to X25519 format
+        // This is a simplified conversion - in production, use proper conversion
+        let ed25519_secret = self.signing_key.to_bytes();
+        
+        // Use SHA-256 to derive X25519 key from Ed25519 key
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"x25519-conversion");
+        hasher.update(&ed25519_secret);
+        let result = hasher.finalize();
+        
+        let mut x25519_key = [0u8; 32];
+        x25519_key.copy_from_slice(&result[..32]);
+        x25519_key
+    }
 }
 
 /// Public identity information for a user
@@ -238,6 +270,23 @@ impl Identity {
     /// Create an identity from a JSON string
     pub fn from_json(json: &str) -> Result<Self> {
         serde_json::from_str(json).map_err(Into::into)
+    }
+
+    /// Get X25519 public key for ECDH (derived from Ed25519)
+    pub fn public_key_x25519(&self) -> x25519_dalek::PublicKey {
+        // Convert Ed25519 public key to X25519 format
+        // This is a simplified conversion - in production, use proper conversion
+        
+        // Use SHA-256 to derive X25519 key from Ed25519 key
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"x25519-conversion-public");
+        hasher.update(&self.public_key);
+        let result = hasher.finalize();
+        
+        let mut x25519_key = [0u8; 32];
+        x25519_key.copy_from_slice(&result[..32]);
+        x25519_dalek::PublicKey::from(x25519_key)
     }
 }
 

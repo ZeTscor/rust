@@ -131,6 +131,10 @@ pub enum NetworkError {
     /// Message publishing error
     #[error("Publish error: {reason}")]
     PublishError { reason: String },
+    
+    /// Cryptographic operation error in network layer
+    #[error("Network crypto error: {reason}")]
+    CryptoError { reason: String },
 }
 
 /// Session management errors
