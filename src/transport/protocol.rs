@@ -104,6 +104,16 @@ pub enum MessageType {
         /// Pong timestamp
         pong_timestamp: chrono::DateTime<chrono::Utc>,
     },
+    /// Circuit relay request
+    RelayRequest {
+        /// Relay request details
+        request: CircuitRelayRequest,
+    },
+    /// Circuit relay response
+    RelayResponse {
+        /// Response to relay request
+        response: CircuitRelayResponse,
+    },
 }
 
 /// Acknowledgment status
@@ -141,6 +151,49 @@ pub struct FileInfo {
     pub size: u64,
     /// SHA-256 hash of file content
     pub hash: [u8; 32],
+}
+
+/// Circuit relay request
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CircuitRelayRequest {
+    /// Peer requesting the relay (as string to avoid serde issues)
+    pub requester: String,
+    /// Relay peer (as string)
+    pub relay_peer: String,
+    /// Target peer to connect to (as string)
+    pub target_peer: String,
+    /// Request timestamp
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    /// Unique request ID
+    pub request_id: Uuid,
+}
+
+/// Circuit relay response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CircuitRelayResponse {
+    /// Original request ID
+    pub request_id: Uuid,
+    /// Response status
+    pub status: RelayStatus,
+    /// Optional error message
+    pub error_message: Option<String>,
+    /// Response timestamp
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+/// Relay connection status
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RelayStatus {
+    /// Relay circuit established successfully
+    Success,
+    /// Target peer not reachable
+    TargetUnreachable,
+    /// Relay capacity exceeded
+    ResourcesExhausted,
+    /// Permission denied
+    PermissionDenied,
+    /// General relay error
+    Error { reason: String },
 }
 
 impl P2PMessage {
@@ -274,6 +327,42 @@ impl P2PMessage {
         }
     }
 
+    /// Create a relay request message
+    pub fn new_relay_request(
+        sender_id: Uuid,
+        recipient_id: Uuid,
+        request: CircuitRelayRequest,
+    ) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            message_id: Uuid::new_v4(),
+            sender_id,
+            recipient_id,
+            timestamp: chrono::Utc::now(),
+            sequence_number: None,
+            message_type: MessageType::RelayRequest { request },
+            signature: None,
+        }
+    }
+
+    /// Create a relay response message
+    pub fn new_relay_response(
+        sender_id: Uuid,
+        recipient_id: Uuid,
+        response: CircuitRelayResponse,
+    ) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            message_id: Uuid::new_v4(),
+            sender_id,
+            recipient_id,
+            timestamp: chrono::Utc::now(),
+            sequence_number: None,
+            message_type: MessageType::RelayResponse { response },
+            signature: None,
+        }
+    }
+
     /// Sign the message with the sender's identity key
     pub fn sign(&mut self, identity_keypair: &crate::crypto::IdentityKeyPair) -> Result<()> {
         let message_bytes = self.serialize_for_signing()?;
@@ -397,6 +486,8 @@ impl P2PMessage {
             MessageType::FileTransfer { .. } => "FileTransfer",
             MessageType::Ping { .. } => "Ping",
             MessageType::Pong { .. } => "Pong",
+            MessageType::RelayRequest { .. } => "RelayRequest",
+            MessageType::RelayResponse { .. } => "RelayResponse",
         }
     }
 

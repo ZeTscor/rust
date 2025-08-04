@@ -10,7 +10,6 @@
 
 use crate::crypto::{Identity, IdentityKeyPair, PrekeyBundle};
 use crate::utils::{CryptoError, Result, SessionError};
-use ed25519_dalek::Verifier;
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};

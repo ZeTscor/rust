@@ -280,35 +280,25 @@ impl NatTraversal {
     async fn try_upnp(&self) -> Result<Vec<Multiaddr>> {
         log::debug!("Attempting UPnP NAT traversal");
         
-        // Search for UPnP gateway with timeout to avoid hanging
-        let gateway_result = timeout(
-            Duration::from_secs(10),
-            tokio::task::spawn_blocking(|| igd::search_gateway(Default::default()))
-        ).await;
-        
-        let gateway = match gateway_result {
-            Ok(Ok(gateway)) => {
-                log::info!("Found UPnP gateway");
-                gateway
-            }
-            Ok(Err(e)) => {
-                log::warn!("UPnP gateway search failed: {}", e);
-                return Err(NetworkError::NatTraversal {
-                    reason: format!("UPnP gateway not found: {}", e),
-                }.into());
-            }
-            Err(_) => {
-                log::warn!("UPnP gateway search timed out");
-                return Err(NetworkError::Timeout {
-                    operation: "UPnP gateway search".to_string(),
-                }.into());
-            }
-        };
-
-        // Perform all UPnP operations in one blocking task to avoid cloning issues
-        let (external_ip, mapped_addresses) = match timeout(
+        // Perform UPnP operations in one blocking task to handle synchronous igd operations
+        let result = timeout(
             Duration::from_secs(30),
-            tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(|| -> crate::utils::Result<Vec<Multiaddr>> {
+                // Search for UPnP gateway
+                log::debug!("Searching for UPnP gateway...");
+                let gateway = match igd::search_gateway(Default::default()) {
+                    Ok(gateway) => {
+                        log::info!("Found UPnP gateway");
+                        gateway
+                    }
+                    Err(e) => {
+                        log::warn!("UPnP gateway search failed: {}", e);
+                        return Err(NetworkError::NatTraversal {
+                            reason: format!("UPnP gateway not found: {}", e),
+                        }.into());
+                    }
+                };
+
                 // Get external IP address from gateway
                 let external_ip = match gateway.get_external_ip() {
                     Ok(ip) => {
@@ -319,7 +309,7 @@ impl NatTraversal {
                         log::warn!("Failed to get external IP via UPnP: {}", e);
                         return Err(NetworkError::NatTraversal {
                             reason: format!("Failed to get external IP: {}", e),
-                        });
+                        }.into());
                     }
                 };
 
@@ -327,7 +317,7 @@ impl NatTraversal {
                 let mut mapped_addresses = Vec::new();
                 
                 // Try TCP port mapping
-                let local_addr = std::net::SocketAddr::from(([0, 0, 0, 0], listen_port));
+                let local_addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(0, 0, 0, 0), listen_port);
                 match gateway.add_port(
                     igd::PortMappingProtocol::TCP,
                     listen_port,
@@ -367,27 +357,34 @@ impl NatTraversal {
                     }
                 }
 
-                Ok((external_ip, mapped_addresses))
+                if mapped_addresses.is_empty() {
+                    return Err(NetworkError::NatTraversal {
+                        reason: "Failed to map any ports via UPnP".to_string(),
+                    }.into());
+                }
+
+                log::info!("UPnP successfully mapped {} addresses", mapped_addresses.len());
+                Ok(mapped_addresses)
             })
-        ).await {
-            Ok(Ok((ip, addrs))) => (ip, addrs),
-            Ok(Err(e)) => return Err(e.into()),
-            Err(_) => {
+        ).await;
+
+        match result {
+            Ok(task_result) => {
+                // Handle the JoinResult from spawn_blocking
+                match task_result {
+                    Ok(upnp_result) => upnp_result, // This is our crate::utils::Result<Vec<Multiaddr>>
+                    Err(_join_error) => Err(NetworkError::Transport {
+                        reason: "UPnP task failed".to_string(),
+                    }.into()),
+                }
+            },
+            Err(_timeout_error) => {
                 log::warn!("UPnP operations timed out");
-                return Err(NetworkError::Timeout {
-                    operation: "UPnP port mapping".to_string(),
-                }.into());
+                Err(NetworkError::Timeout {
+                    operation: "UPnP operations".to_string(),
+                }.into())
             }
-        };
-
-        if mapped_addresses.is_empty() {
-            return Err(NetworkError::NatTraversal {
-                reason: "Failed to map any ports via UPnP".to_string(),
-            }.into());
         }
-
-        log::info!("UPnP successfully mapped {} addresses", mapped_addresses.len());
-        Ok(mapped_addresses)
     }
 
     /// Detect external IP address using multiple methods (STUN servers and HTTP services)
@@ -483,102 +480,32 @@ impl NatTraversal {
         }.into())
     }
     
-    /// Query a STUN server to detect external IP and port
+    /// Query a STUN server to detect external IP and port using robust client
     async fn query_stun_server(&self, server_addr: &str) -> Result<IpAddr> {
-        log::debug!("Querying STUN server: {}", server_addr);
+        log::debug!("Querying STUN server with robust client: {}", server_addr);
         
         // Parse server address
         let server_socket: SocketAddr = server_addr.parse()
             .map_err(|e| NetworkError::InvalidAddress {
                 address: format!("Invalid STUN server address '{}': {}", server_addr, e),
             })?;
-            
-        // Create UDP socket for STUN query
-        let local_socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await
-            .map_err(|e| NetworkError::Transport {
-                reason: format!("Failed to bind UDP socket for STUN: {}", e),
-            })?;
-            
-        // Build STUN binding request
-        let mut message = stun::message::Message::new();
-        message.set_type(stun::message::BINDING_REQUEST);
-        message.new_transaction_id().map_err(|e| NetworkError::Transport {
-            reason: format!("Failed to set STUN transaction ID: {}", e),
-        })?;
         
-        // Serialize STUN message
-        let request_bytes = message.raw;
+        // Create robust STUN client
+        let mut stun_client = crate::network::stun_client::StunClient::new(server_socket)
+            .with_timeout(Duration::from_secs(5));
         
-        // Send STUN request with timeout
-        match timeout(
-            Duration::from_secs(5),
-            local_socket.send_to(&request_bytes, server_socket)
-        ).await {
-            Ok(Ok(_)) => {
-                log::debug!("STUN request sent to {}", server_addr);
+        // Perform STUN binding request
+        match stun_client.get_mapped_address().await {
+            Ok(result) => {
+                log::debug!("STUN server {} returned mapped address: {}:{}", 
+                    server_addr, result.external_ip, result.external_port);
+                Ok(result.external_ip)
             }
-            Ok(Err(e)) => {
-                return Err(NetworkError::Transport {
-                    reason: format!("Failed to send STUN request to {}: {}", server_addr, e),
-                }.into());
-            }
-            Err(_) => {
-                return Err(NetworkError::Timeout {
-                    operation: format!("STUN request to {}", server_addr),
-                }.into());
+            Err(e) => {
+                log::debug!("STUN query to {} failed: {}", server_addr, e);
+                Err(e)
             }
         }
-        
-        // Receive STUN response with timeout
-        let mut buffer = [0u8; 1024];
-        let response_data = match timeout(
-            Duration::from_secs(5),
-            local_socket.recv(&mut buffer)
-        ).await {
-            Ok(Ok(size)) => &buffer[..size],
-            Ok(Err(e)) => {
-                return Err(NetworkError::Transport {
-                    reason: format!("Failed to receive STUN response from {}: {}", server_addr, e),
-                }.into());
-            }
-            Err(_) => {
-                return Err(NetworkError::Timeout {
-                    operation: format!("STUN response from {}", server_addr),
-                }.into());
-            }
-        };
-        
-        // Parse STUN response manually since the stun crate API is complex
-        // For now, we'll use a simplified approach and parse the raw response
-        if response_data.len() < 20 {
-            return Err(NetworkError::Transport {
-                reason: format!("STUN response from {} too short", server_addr),
-            }.into());
-        }
-        
-        // Check STUN message type (first 2 bytes)
-        let msg_type = u16::from_be_bytes([response_data[0], response_data[1]]);
-        // Success response for binding request should be 0x0101
-        if msg_type != 0x0101 {
-            return Err(NetworkError::Transport {
-                reason: format!("STUN server {} returned error response", server_addr),
-            }.into());
-        }
-        
-        // Extract mapped address (external IP and port) from response
-        // For simplicity, we'll use a basic approach to parse the STUN response
-        // In production, you might want to use a more robust STUN parsing library
-        
-        // Try to find the XOR-MAPPED-ADDRESS attribute (type 0x0020)
-        // or MAPPED-ADDRESS attribute (type 0x0001) in the raw response
-        if let Some(ip) = Self::extract_ip_from_stun_response(response_data) {
-            log::debug!("STUN server {} returned mapped address: {}", server_addr, ip);
-            return Ok(ip);
-        }
-        
-        Err(NetworkError::Transport {
-            reason: format!("STUN server {} did not return mapped address", server_addr),
-        }.into())
     }
     
     /// Extract IP address from STUN response raw bytes
@@ -757,7 +684,7 @@ impl NatTraversal {
     }
 
     /// Get recommended connection strategies
-    pub fn get_connection_strategies(&self, target_addr: &Multiaddr) -> Vec<ConnectionStrategy> {
+    pub fn get_connection_strategies(&self, _target_addr: &Multiaddr) -> Vec<ConnectionStrategy> {
         let mut strategies = Vec::new();
 
         // Always try direct connection first

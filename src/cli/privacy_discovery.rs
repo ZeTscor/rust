@@ -154,7 +154,7 @@ impl PrivateDiscoveryManager {
         if let Some(ref path) = self.storage_path {
             if path.exists() {
                 let content = std::fs::read_to_string(path)
-                    .map_err(|e| MessengerError::Config(crate::utils::ConfigError::FileNotFound {
+                    .map_err(|_e| MessengerError::Config(crate::utils::ConfigError::FileNotFound {
                         path: path.display().to_string(),
                     }))?;
                 
@@ -183,7 +183,7 @@ impl PrivateDiscoveryManager {
             // Create parent directory if it doesn't exist
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| MessengerError::Config(crate::utils::ConfigError::DirectoryCreation {
+                    .map_err(|_e| MessengerError::Config(crate::utils::ConfigError::DirectoryCreation {
                         path: parent.display().to_string(),
                     }))?;
             }
@@ -387,7 +387,7 @@ impl PrivateDiscoveryManager {
             // Save to global DHT storage (demo implementation using shared file)
             let global_dht_dir = std::env::temp_dir().join("secure-p2p-messenger-dht");
             std::fs::create_dir_all(&global_dht_dir)
-                .map_err(|e| MessengerError::Config(crate::utils::ConfigError::DirectoryCreation {
+                .map_err(|_e| MessengerError::Config(crate::utils::ConfigError::DirectoryCreation {
                     path: global_dht_dir.display().to_string(),
                 }))?;
             

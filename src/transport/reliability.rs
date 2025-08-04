@@ -3,13 +3,13 @@
 //! This module provides acknowledgment-based message delivery with retry logic,
 //! deduplication, and ordering guarantees for reliable P2P messaging.
 
-use crate::transport::{P2PMessage, MessageType, AckStatus};
+use crate::transport::{P2PMessage, AckStatus};
 use crate::utils::{NetworkError, Result};
 use chrono::{DateTime, Duration, Utc};
 use libp2p::PeerId;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use tokio::time::{interval, Duration as TokioDuration, Instant};
+use tokio::time::{Duration as TokioDuration, Instant};
 use uuid::Uuid;
 
 /// Maximum number of retry attempts for a message
