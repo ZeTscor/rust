@@ -1,0 +1,40 @@
+# Rust/Cargo
+target/
+**/target/
+!**/src/**/target/
+Cargo.lock
+
+# IDEs/editors
+.idea/
+.vscode/
+*.sw?
+*.swo
+*.swp
+
+# OS-specific
+.DS_Store
+Thumbs.db
+
+# By-products
+*.log
+*.tmp
+*.bak
+
+# Rust build script output
+build.rs
+
+# Coverage/debug/test outputs
+*.profraw
+*.profdata
+*.cov
+coverage/
+
+# Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+*.rlib
+
+# Misc
+node_modules/

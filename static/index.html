@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure P2P Messenger</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🔐 Secure P2P Messenger</h1>
+            <div class="status-bar">
+                <span id="connection-status" class="status-indicator">🟡 Connecting...</span>
+                <span id="peer-count" class="peer-count">Peers: 0</span>
+            </div>
+        </header>
+
+        <main>
+            <div class="sidebar">
+                <div class="section">
+                    <h3>👤 Profile</h3>
+                    <div id="profile-info" class="profile-info">
+                        <p>Loading...</p>
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h3>🔗 Peers</h3>
+                    <div id="peers-list" class="peers-list">
+                        <p>No peers connected</p>
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h3>🔗 Connect</h3>
+                    <div class="connect-form">
+                        <input type="text" id="invite-code" placeholder="Enter invite code">
+                        <button onclick="connectPeer()">Connect</button>
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h3>📤 Invite</h3>
+                    <div class="invite-form">
+                        <input type="number" id="max-uses" placeholder="Max uses (5)" value="5">
+                        <input type="number" id="expires-hours" placeholder="Expires hours (24)" value="24">
+                        <button onclick="generateInvite()">Generate</button>
+                    </div>
+                    <div id="invite-result" class="invite-result"></div>
+                </div>
+            </div>
+
+            <div class="chat-area">
+                <div class="chat-header">
+                    <h3>💬 Messages</h3>
+                    <select id="peer-select" onchange="selectPeer()">
+                        <option value="">Select a peer...</option>
+                    </select>
+                </div>
+
+                <div id="messages" class="messages">
+                    <div class="welcome-message">
+                        <h4>Welcome to Secure P2P Messenger!</h4>
+                        <p>Connect to peers using invite codes to start messaging securely.</p>
+                    </div>
+                </div>
+
+                <div class="message-input">
+                    <input type="text" id="message-input" placeholder="Type your message..." disabled>
+                    <button id="send-button" onclick="sendMessage()" disabled>Send</button>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="/static/script.js"></script>
+</body>
+</html> 
