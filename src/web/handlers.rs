@@ -21,13 +21,26 @@ pub async fn get_status(State(state): State<WebState>) -> impl IntoResponse {
     let peer_manager = app.peer_manager.read().await;
 
     let peer_count = peer_manager.all_peers().len();
-
     let uptime_secs = app.get_stats().uptime;
+    
+    // Get network statistics including bootstrap info
+    let network_stats = app.transport().stats();
     
     let status = StatusInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         peer_count,
         uptime: uptime_secs,
+        network_stats: Some(serde_json::json!({
+            "local_peer_id": network_stats.local_peer_id.to_string(),
+            "connected_peers": network_stats.connected_peers,
+            "listening_addresses": network_stats.listening_addresses.iter().map(|addr| addr.to_string()).collect::<Vec<_>>(),
+            "bootstrap_nodes": network_stats.bootstrap_nodes,
+            "healthy_bootstrap_nodes": network_stats.healthy_bootstrap_nodes,
+            "bootstrap_connections": network_stats.bootstrap_connections,
+            "bootstrap_health": if network_stats.bootstrap_nodes > 0 {
+                (network_stats.healthy_bootstrap_nodes as f32 / network_stats.bootstrap_nodes as f32 * 100.0)
+            } else { 0.0 }
+        })),
     };
 
     Json(ApiResponse::success(status))
@@ -314,4 +327,90 @@ pub async fn disconnect_peer(
             ).into_response()
         }
     }
+}
+
+/// GET /api/network/bootstrap
+pub async fn get_bootstrap_info(State(state): State<WebState>) -> impl IntoResponse {
+    let app = state.app.lock().await;
+    let network_stats = app.transport().stats();
+    
+    let bootstrap_info = serde_json::json!({
+        "total_nodes": network_stats.bootstrap_nodes,
+        "healthy_nodes": network_stats.healthy_bootstrap_nodes,
+        "active_connections": network_stats.bootstrap_connections,
+        "health_percentage": if network_stats.bootstrap_nodes > 0 {
+            (network_stats.healthy_bootstrap_nodes as f32 / network_stats.bootstrap_nodes as f32 * 100.0)
+        } else { 0.0 },
+        "status": if network_stats.bootstrap_connections >= 2 {
+            "healthy"
+        } else if network_stats.bootstrap_connections >= 1 {
+            "degraded"
+        } else {
+            "disconnected"
+        }
+    });
+    
+    Json(ApiResponse::success(bootstrap_info))
+}
+
+/// POST /api/network/discover
+pub async fn trigger_discovery(State(state): State<WebState>) -> impl IntoResponse {
+    let mut app = state.app.lock().await;
+    
+    tracing::info!("Triggering manual network discovery");
+    
+    match app.transport_mut().start_discovery().await {
+        Ok(_) => {
+            tracing::info!("Network discovery triggered successfully");
+            Json(ApiResponse::success(serde_json::json!({
+                "message": "Discovery process initiated",
+                "timestamp": chrono::Utc::now().to_rfc3339()
+            }))).into_response()
+        }
+        Err(err) => {
+            tracing::error!("Failed to trigger discovery: {}", err);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<serde_json::Value>::error("Failed to trigger discovery".to_string()))
+            ).into_response()
+        }
+    }
+}
+
+/// GET /api/network/stats
+pub async fn get_network_stats(State(state): State<WebState>) -> impl IntoResponse {
+    let app = state.app.lock().await;
+    let network_stats = app.transport().stats();
+    let reliability_stats = app.transport().reliability_stats();
+    
+    let detailed_stats = serde_json::json!({
+        "network": {
+            "local_peer_id": network_stats.local_peer_id.to_string(),
+            "connected_peers": network_stats.connected_peers,
+            "listening_addresses": network_stats.listening_addresses.iter().map(|addr| addr.to_string()).collect::<Vec<_>>(),
+            "uptime_seconds": network_stats.uptime.num_seconds(),
+        },
+        "bootstrap": {
+            "total_nodes": network_stats.bootstrap_nodes,
+            "healthy_nodes": network_stats.healthy_bootstrap_nodes,
+            "active_connections": network_stats.bootstrap_connections,
+            "health_percentage": if network_stats.bootstrap_nodes > 0 {
+                (network_stats.healthy_bootstrap_nodes as f32 / network_stats.bootstrap_nodes as f32 * 100.0)
+            } else { 0.0 }
+        },
+        "reliability": {
+            "pending_messages": reliability_stats.pending_messages,
+            "sent_messages": reliability_stats.sent_messages,
+            "acknowledged_messages": reliability_stats.acknowledged_messages,
+            "failed_messages": reliability_stats.failed_messages,
+            "duplicate_messages": reliability_stats.duplicate_messages,
+            "cancelled_messages": reliability_stats.cancelled_messages,
+            "total_attempts": reliability_stats.total_attempts,
+            "success_rate": if reliability_stats.sent_messages > 0 {
+                reliability_stats.acknowledged_messages as f32 / reliability_stats.sent_messages as f32
+            } else { 0.0 }
+        }
+    });
+    
+    Json(ApiResponse::success(detailed_stats))
 }

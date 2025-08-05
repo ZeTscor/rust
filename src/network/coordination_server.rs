@@ -362,6 +362,7 @@ pub struct CoordinationStats {
 }
 
 /// Client for interacting with coordination server
+#[derive(Clone)]
 pub struct CoordinationClient {
     /// Server endpoint
     server_endpoint: String,

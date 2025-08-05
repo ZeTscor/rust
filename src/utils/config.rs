@@ -55,6 +55,8 @@ pub struct NetworkConfig {
     pub enable_relay: bool,
     /// Custom relay addresses
     pub relay_addresses: Vec<String>,
+    /// Centralized coordination server endpoint for NAT hole punching
+    pub coordination_server_endpoint: Option<String>,
 }
 
 /// Cryptographic configuration
@@ -149,6 +151,7 @@ impl Default for NetworkConfig {
             enable_upnp: true,
             enable_relay: true,
             relay_addresses: Vec::new(),
+            coordination_server_endpoint: None,
         }
     }
 }

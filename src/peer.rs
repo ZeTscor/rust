@@ -157,6 +157,11 @@ impl PeerManager {
         self.user_to_peer.get(user_id).copied()
     }
 
+    /// Find PeerId by user ID (alias for web interface compatibility)
+    pub fn find_peer_by_user_id(&self, user_id: &Uuid) -> Option<PeerId> {
+        self.get_peer_id_by_user_id(user_id)
+    }
+
     /// Get PeerId by display name or user ID string
     pub fn resolve_peer_identifier(&self, identifier: &str) -> Option<PeerId> {
         // Try as display name first

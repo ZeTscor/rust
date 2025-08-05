@@ -88,6 +88,10 @@ impl WebInterface {
             // .route("/invite", post(handlers::generate_invite_post))
             .route("/connect", post(handlers::connect_peer))
             .route("/disconnect", post(handlers::disconnect_peer))
+            // Bootstrap and network management endpoints
+            .route("/network/bootstrap", get(handlers::get_bootstrap_info))
+            .route("/network/discover", post(handlers::trigger_discovery))
+            .route("/network/stats", get(handlers::get_network_stats))
             // Apply middleware layers individually to avoid type complexity
             .layer(middleware::from_fn(security::request_logging_middleware))
             .layer(middleware::from_fn(security::input_validation_middleware))
@@ -140,6 +144,7 @@ pub struct StatusInfo {
     pub version: String,
     pub peer_count: usize,
     pub uptime: u64,
+    pub network_stats: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

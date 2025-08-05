@@ -4,8 +4,10 @@
 //! built on top of libp2p for peer discovery, connection management, and
 //! message routing.
 
-use crate::transport::{P2PMessage, reliability::ReliabilityManager, protocol::CircuitRelayRequest, request_response::RequestResponseManager, encrypted_transport::EncryptedTransport};
+use crate::transport::{P2PMessage, reliability::ReliabilityManager, protocol::CircuitRelayRequest, request_response::RequestResponseManager, simple_request_response::SimpleRequestResponseManager, working_request_response::WorkingRequestResponseManager, encrypted_transport::EncryptedTransport};
 use crate::network::discovery::{NatTraversal, ConnectionStrategy};
+use crate::network::coordination_server::{CoordinationClient, CoordinationRequest, CoordinationStatus};
+use crate::network::bootstrap::{BootstrapManager, BootstrapNodeInfo};
 use crate::utils::{MessengerConfig, NetworkError};
 use futures::prelude::*;
 use libp2p::{
@@ -13,6 +15,7 @@ use libp2p::{
     identify::{Behaviour as Identify, Config as IdentifyConfig, Event as IdentifyEvent},
     kad::{Behaviour as Kademlia, Event as KademliaEvent, store::MemoryStore, Mode},
     mdns::{tokio::Behaviour as Mdns, Event as MdnsEvent, Config as MdnsConfig},
+    request_response::{json::Behaviour as JsonRequestResponse, Event as RequestResponseEvent},
     swarm::{SwarmEvent, NetworkBehaviour},
     tcp::Config as TcpConfig,
     yamux::Config as YamuxConfig,
@@ -33,8 +36,8 @@ pub struct AppBehaviour {
     pub kademlia: Kademlia<MemoryStore>,
     /// Identify protocol for peer information exchange
     pub identify: Identify,
-    // TODO: Add back request-response when codec is fixed
-    // pub request_response: RequestResponse<MessengerCodec>,
+    /// Request-response protocol for direct messaging using JSON codec
+    pub request_response: JsonRequestResponse<crate::transport::working_request_response::WorkingRequest, crate::transport::working_request_response::WorkingResponse>,
 }
 
 /// P2P transport manager with real libp2p implementation
@@ -49,6 +52,12 @@ pub struct P2PTransport {
     reliability_manager: ReliabilityManager,
     /// Request-Response protocol manager
     request_response_manager: RequestResponseManager,
+    /// Simple request-response manager for direct messaging
+    simple_request_response_manager: SimpleRequestResponseManager,
+    // Real request-response manager disabled due to libp2p 0.53 compatibility issues
+    // real_request_response_manager: RealRequestResponseManager,
+    /// Working request-response manager using JSON codec
+    working_request_response_manager: WorkingRequestResponseManager,
     /// Encrypted transport layer
     encrypted_transport: EncryptedTransport,
     /// Message event sender channel (bounded)
@@ -65,6 +74,10 @@ pub struct P2PTransport {
     config: MessengerConfig,
     /// Gossipsub topics we're subscribed to
     subscribed_topics: BTreeSet<String>,
+    /// Coordination client for centralized hole punching
+    coordination_client: Option<CoordinationClient>,
+    /// Bootstrap manager for reliable network entry
+    bootstrap_manager: BootstrapManager,
 }
 
 /// Information about a connected peer
@@ -139,14 +152,8 @@ impl P2PTransport {
         );
         let identify = Identify::new(identify_config);
 
-        // Configure Request-Response protocol
-        // TODO: Implement proper codec for MessengerCodec
-        // For now, comment out the request-response setup
-        /*
-        let req_resp_config = RequestResponseConfig::default();
-        let protocols = std::iter::once((MessengerProtocol, ProtocolSupport::Full));
-        let request_response = RequestResponse::new(protocols, req_resp_config);
-        */
+        // Configure Request-Response protocol with working JSON codec
+        let request_response = WorkingRequestResponseManager::create_behaviour();
 
         // Create combined behaviour
         let behaviour = AppBehaviour {
@@ -154,6 +161,7 @@ impl P2PTransport {
             mdns,
             kademlia,
             identify,
+            request_response,
         };
 
         // Build the Swarm using new API
@@ -182,12 +190,22 @@ impl P2PTransport {
         // Initialize reliability manager
         let reliability_manager = ReliabilityManager::new();
         
-        // Initialize request-response manager
+        // Initialize request-response managers
         let request_response_manager = RequestResponseManager::new();
+        let simple_request_response_manager = SimpleRequestResponseManager::new();
+        // let real_request_response_manager = RealRequestResponseManager::new(); // Disabled due to libp2p 0.53 compatibility
+        let working_request_response_manager = WorkingRequestResponseManager::new();
         
         // Initialize encrypted transport
         let identity_keypair = crate::crypto::IdentityKeyPair::from_libp2p_keypair(&local_key)?;
         let encrypted_transport = EncryptedTransport::new(identity_keypair);
+
+        // Initialize coordination client if server endpoint is configured
+        let coordination_client = config.network.coordination_server_endpoint.as_ref()
+            .map(|endpoint| CoordinationClient::new(endpoint.clone()));
+
+        // Initialize bootstrap manager with automatic discovery
+        let bootstrap_manager = BootstrapManager::new(config.clone())?;
 
         let mut transport = Self {
             swarm,
@@ -195,6 +213,9 @@ impl P2PTransport {
             nat_traversal,
             reliability_manager,
             request_response_manager,
+            simple_request_response_manager,
+            // real_request_response_manager, // Disabled due to libp2p 0.53 compatibility
+            working_request_response_manager,
             encrypted_transport,
             message_sender,
             message_receiver,
@@ -203,6 +224,8 @@ impl P2PTransport {
             listening_addrs: Vec::new(),
             config,
             subscribed_topics,
+            coordination_client,
+            bootstrap_manager,
         };
         
         // Set up the ReliabilityManager with message sender callback
@@ -326,17 +349,45 @@ impl P2PTransport {
         Ok(())
     }
 
-    /// Start peer discovery using mDNS and Kademlia
-    pub fn start_discovery(&mut self) -> crate::utils::Result<()> {
-        log::info!("Starting peer discovery");
+    /// Start peer discovery using mDNS, Kademlia, and bootstrap infrastructure
+    pub async fn start_discovery(&mut self) -> crate::utils::Result<()> {
+        log::info!("Starting peer discovery with bootstrap infrastructure");
         
-        // Bootstrap Kademlia DHT
+        // Step 1: Connect to bootstrap nodes first for network entry
+        let bootstrap_nodes = self.bootstrap_manager.get_bootstrap_nodes();
+        
+        if bootstrap_nodes.is_empty() {
+            log::warn!("No bootstrap nodes available, attempting discovery...");
+            if let Err(e) = self.bootstrap_manager.discover_bootstrap_nodes().await {
+                log::warn!("Bootstrap discovery failed: {}", e);
+            }
+        }
+        
+        // Connect to best bootstrap nodes
+        let bootstrap_nodes = self.bootstrap_manager.get_bootstrap_nodes();
+        for node in bootstrap_nodes.iter().take(3) { // Connect to top 3 bootstrap nodes
+            log::info!("Connecting to bootstrap node: {}", node.address);
+            match self.swarm.dial(node.address.clone()) {
+                Ok(_) => {
+                    log::info!("Bootstrap connection initiated to {}", node.address);
+                    if let Some(peer_id) = node.peer_id {
+                        // Add to Kademlia for DHT bootstrapping
+                        self.swarm.behaviour_mut().kademlia.add_address(&peer_id, node.address.clone());
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Failed to connect to bootstrap node {}: {}", node.address, e);
+                }
+            }
+        }
+        
+        // Step 2: Bootstrap Kademlia DHT with connected bootstrap nodes
         if let Err(e) = self.swarm.behaviour_mut().kademlia.bootstrap() {
             log::warn!("Failed to bootstrap Kademlia: {}", e);
         }
 
-        // mDNS will automatically discover local peers
-        log::info!("mDNS and Kademlia discovery started");
+        // Step 3: mDNS will automatically discover local peers
+        log::info!("Discovery started: bootstrap connections initiated, Kademlia bootstrapped, mDNS active");
         Ok(())
     }
 
@@ -493,10 +544,16 @@ impl P2PTransport {
                     user_identity: None,
                 };
                 self.connected_peers.insert(peer_id, peer_info);
+                
+                // Update bootstrap manager with successful connection
+                self.bootstrap_manager.update_connection_status(peer_id, true);
             }
             SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
                 log::info!("Disconnected from peer: {} (cause: {:?})", peer_id, cause);
                 self.connected_peers.remove(&peer_id);
+                
+                // Update bootstrap manager with disconnection
+                self.bootstrap_manager.update_connection_status(peer_id, false);
                 
                 // Clean up reliability state for disconnected peer
                 self.reliability_manager.clear_peer_messages(&peer_id);
@@ -665,24 +722,29 @@ impl P2PTransport {
                 }
             }
 
-            // TODO: Re-enable when request-response is working
-            // AppBehaviourEvent::RequestResponse(event) => {
-            //     log::debug!("Request-Response event: {:?}", event);
-            //     self.request_response_manager.handle_event(event);
-            // }
+            // Handle request-response events
+            AppBehaviourEvent::RequestResponse(event) => {
+                log::debug!("Request-Response event: {:?}", event);
+                self.working_request_response_manager.handle_event(event);
+            }
 
             _ => {}
         }
         Ok(())
     }
 
-    /// Get network statistics
+    /// Get network statistics including bootstrap information
     pub fn stats(&self) -> NetworkStats {
+        let bootstrap_stats = self.bootstrap_manager.get_stats();
+        
         NetworkStats {
             local_peer_id: self.local_peer_id,
             connected_peers: self.connected_peers.len(),
             listening_addresses: self.listening_addrs.clone(),
             uptime: chrono::Duration::zero(), // TODO: track actual uptime
+            bootstrap_nodes: bootstrap_stats.total_nodes,
+            healthy_bootstrap_nodes: bootstrap_stats.healthy_nodes,
+            bootstrap_connections: bootstrap_stats.active_connections,
         }
     }
 
@@ -907,15 +969,62 @@ impl P2PTransport {
         }
         
         // Use the new request-response protocol for direct messaging
-        let _metadata = crate::transport::request_response::RequestMetadata {
-            priority: crate::transport::request_response::RequestPriority::Normal,
+        let _metadata = crate::transport::real_request_response::RequestMetadata {
+            priority: crate::transport::real_request_response::RequestPriority::Normal,
             expects_response: !matches!(message.message_type, crate::transport::MessageType::Acknowledgment { .. }),
             headers: std::collections::HashMap::new(),
         };
 
-        // TODO: Re-enable when request-response is working
-        // For now, fall back to gossipsub for direct messages
-        log::warn!("Request-response disabled, falling back to gossipsub");
+        // Use real request-response for direct messages
+        log::debug!("Sending direct message via real request-response to {}: {}", peer_id, message.message_id);
+        
+        // Try to send via working request-response first
+        match self.working_request_response_manager.send_request(
+            &mut self.swarm.behaviour_mut().request_response,
+            *peer_id,
+            message.clone()
+        ).await {
+            Ok(response_receiver) => {
+                log::debug!("Direct message request sent via working request-response, waiting for response");
+                
+                // Spawn a task to handle the response
+                tokio::spawn(async move {
+                    match response_receiver.await {
+                        Ok(Ok(response)) => {
+                            log::debug!("Received working request-response: {:?}", response.status);
+                        }
+                        Ok(Err(e)) => {
+                            log::warn!("Working request-response failed: {}", e);
+                        }
+                        Err(_) => {
+                            log::warn!("Working request-response receiver was dropped");
+                        }
+                    }
+                });
+                
+                return Ok(());
+            }
+            Err(e) => {
+                log::warn!("Working request-response failed, trying simple fallback: {}", e);
+                
+                // Fallback to simple request-response
+                match self.simple_request_response_manager.send_request(*peer_id, message.clone()).await {
+                    Ok(response_receiver) => {
+                        log::debug!("Fallback to simple request-response successful");
+                        tokio::spawn(async move {
+                            let _ = response_receiver.await;
+                        });
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        log::warn!("Simple request-response also failed: {}", e);
+                    }
+                }
+            }
+        }
+        
+        // Fallback to gossipsub for direct messages
+        log::debug!("Falling back to gossipsub for direct message");
         
         // Create a topic for direct messaging to this peer
         let topic_name = format!("direct-{}", peer_id);
@@ -1079,11 +1188,17 @@ impl P2PTransport {
             reason: "Failed to detect external address via STUN".to_string(),
         })?;
 
-        // Step 2: Signal hole punch request through DHT coordination
-        self.signal_hole_punch_request(&target_peer_id, &our_external_addr).await?;
-
-        // Step 3: Wait for target's signal and extract their external address
-        let target_external_addr = self.wait_for_hole_punch_signal(&target_peer_id).await?;
+        // Step 2: Use centralized coordination server for hole punching  
+        let target_external_addr = if let Some(client) = &self.coordination_client {
+            // Clone the client to avoid borrowing issues
+            let client_clone = client.clone();
+            self.coordinate_hole_punch_via_server(&client_clone, &target_peer_id, &our_external_addr).await?
+        } else {
+            log::warn!("No coordination server configured, falling back to unreliable DHT coordination");
+            // Fallback to old DHT method
+            self.signal_hole_punch_request(&target_peer_id, &our_external_addr).await?;
+            self.wait_for_hole_punch_signal(&target_peer_id).await?
+        };
 
         log::debug!("Target external address: {:?}", target_external_addr);
 
@@ -1109,7 +1224,138 @@ impl P2PTransport {
         }
     }
 
-    /// Signal hole punch request through DHT
+    /// Coordinate hole punching via centralized server
+    async fn coordinate_hole_punch_via_server(
+        &mut self,
+        client: &CoordinationClient,
+        target_peer: &PeerId,
+        our_addr: &std::net::SocketAddr,
+    ) -> crate::utils::Result<std::net::SocketAddr> {
+        log::info!("Using centralized coordination server for hole punching with {}", target_peer);
+        
+        let coordination_request = CoordinationRequest {
+            peer_id: self.local_peer_id.to_string(),
+            external_address: *our_addr,
+            target_peer_id: target_peer.to_string(),
+            timestamp: chrono::Utc::now(),
+            session_id: uuid::Uuid::new_v4(),
+        };
+        
+        // Send coordination request
+        let initial_response = client.request_coordination(coordination_request).await
+            .map_err(|e| NetworkError::NatTraversal {
+                reason: format!("Coordination request failed: {}", e),
+            })?;
+        
+        log::debug!("Initial coordination response: {:?}", initial_response);
+        
+        match initial_response.status {
+            CoordinationStatus::Ready => {
+                // Both peers are ready immediately
+                if let Some(target_address) = initial_response.target_address {
+                    log::info!("Coordination ready immediately, target address: {}", target_address);
+                    
+                    // Wait for synchronized punch time if specified
+                    if let Some(punch_time) = initial_response.punch_time {
+                        let now = chrono::Utc::now();
+                        if punch_time > now {
+                            let wait_duration = (punch_time - now).to_std()
+                                .unwrap_or(std::time::Duration::from_secs(0));
+                            log::debug!("Waiting {:?} for synchronized punch time", wait_duration);
+                            tokio::time::sleep(wait_duration).await;
+                        }
+                    }
+                    
+                    return Ok(target_address);
+                } else {
+                    return Err(NetworkError::NatTraversal {
+                        reason: "Ready status but no target address provided".to_string(),
+                    }.into());
+                }
+            }
+            CoordinationStatus::WaitingForPeer => {
+                log::debug!("Waiting for target peer to join coordination session");
+                
+                // Poll for session status until both peers are ready
+                let session_id = initial_response.session_id;
+                let timeout = tokio::time::Duration::from_secs(30);
+                let poll_interval = tokio::time::Duration::from_millis(500);
+                let start_time = tokio::time::Instant::now();
+                
+                while start_time.elapsed() < timeout {
+                    tokio::time::sleep(poll_interval).await;
+                    
+                    match client.get_session_status(session_id).await {
+                        Ok(Some(status_response)) => {
+                            match status_response.status {
+                                CoordinationStatus::Ready => {
+                                    if let Some(target_address) = status_response.target_address {
+                                        log::info!("Coordination complete, target address: {}", target_address);
+                                        
+                                        // Wait for synchronized punch time if specified
+                                        if let Some(punch_time) = status_response.punch_time {
+                                            let now = chrono::Utc::now();
+                                            if punch_time > now {
+                                                let wait_duration = (punch_time - now).to_std()
+                                                    .unwrap_or(std::time::Duration::from_secs(0));
+                                                log::debug!("Waiting {:?} for synchronized punch time", wait_duration);
+                                                tokio::time::sleep(wait_duration).await;
+                                            }
+                                        }
+                                        
+                                        return Ok(target_address);
+                                    } else {
+                                        return Err(NetworkError::NatTraversal {
+                                            reason: "Ready status but no target address in status response".to_string(),
+                                        }.into());
+                                    }
+                                }
+                                CoordinationStatus::Failed => {
+                                    return Err(NetworkError::NatTraversal {
+                                        reason: format!("Coordination failed: {:?}", status_response.error),
+                                    }.into());
+                                }
+                                CoordinationStatus::Expired => {
+                                    return Err(NetworkError::Timeout {
+                                        operation: "Coordination session expired".to_string(),
+                                    }.into());
+                                }
+                                _ => {
+                                    log::debug!("Still waiting for coordination, status: {:?}", status_response.status);
+                                    continue;
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            return Err(NetworkError::NatTraversal {
+                                reason: "Coordination session not found".to_string(),
+                            }.into());
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to get session status: {}", e);
+                            continue;
+                        }
+                    }
+                }
+                
+                Err(NetworkError::Timeout {
+                    operation: "Waiting for coordination session completion".to_string(),
+                }.into())
+            }
+            CoordinationStatus::Failed | CoordinationStatus::PeerNotFound => {
+                Err(NetworkError::NatTraversal {
+                    reason: format!("Coordination failed: {:?}", initial_response.error),
+                }.into())
+            }
+            CoordinationStatus::Expired => {
+                Err(NetworkError::Timeout {
+                    operation: "Coordination session expired immediately".to_string(),
+                }.into())
+            }
+        }
+    }
+
+    /// Signal hole punch request through DHT (fallback method)
     async fn signal_hole_punch_request(&mut self, target_peer: &PeerId, our_addr: &std::net::SocketAddr) -> crate::utils::Result<()> {
         log::debug!("Signaling hole punch request to {} with our address {}", target_peer, our_addr);
         
@@ -1407,6 +1653,12 @@ pub struct NetworkStats {
     pub listening_addresses: Vec<Multiaddr>,
     /// Network uptime
     pub uptime: chrono::Duration,
+    /// Total bootstrap nodes known
+    pub bootstrap_nodes: usize,
+    /// Healthy bootstrap nodes
+    pub healthy_bootstrap_nodes: usize,
+    /// Active bootstrap connections
+    pub bootstrap_connections: usize,
 }
 
 #[cfg(test)]

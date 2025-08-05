@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "messenger-web"
 path = "src/web_main.rs"
 
+[[bin]]
+name = "coordination-server"
+path = "src/bin/coordination_server.rs"
+
 [lib]
 name = "secure_p2p_messenger"
 path = "src/lib.rs"
@@ -50,6 +54,7 @@ libp2p = { version = "0.53", features = [
     "upnp",
     "macros",
     "request-response",
+    "json",
     "rendezvous"
 ] }
 # Production NAT traversal and external IP detection

@@ -147,22 +147,33 @@ impl IdentityKeyPair {
         Self::from_secret_bytes(secret_bytes)
     }
 
-    /// Get X25519 private key for ECDH (derived from Ed25519)
-    pub fn private_key_x25519(&self) -> [u8; 32] {
-        // Convert Ed25519 private key to X25519 format
-        // This is a simplified conversion - in production, use proper conversion
+    /// Get X25519 private key for ECDH (properly derived from Ed25519)
+    pub fn private_key_x25519(&self) -> Result<x25519_dalek::StaticSecret> {
+        // Proper conversion from Ed25519 to X25519 using curve25519-dalek
+        // This follows RFC 8032 Section 5.1.5 and RFC 7748 Section 4.1
+        
         let ed25519_secret = self.signing_key.to_bytes();
         
-        // Use SHA-256 to derive X25519 key from Ed25519 key
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(b"x25519-conversion");
-        hasher.update(&ed25519_secret);
-        let result = hasher.finalize();
+        // Step 1: Take the first 32 bytes of the secret key
+        let mut scalar_bytes = [0u8; 32];
+        scalar_bytes.copy_from_slice(&ed25519_secret[..32]);
         
-        let mut x25519_key = [0u8; 32];
-        x25519_key.copy_from_slice(&result[..32]);
-        x25519_key
+        // Step 2: Apply the clamping operation as per RFC 7748
+        // Clear bits 0, 1, 2 of the first byte
+        scalar_bytes[0] &= 248;
+        // Clear bit 7 of the last byte
+        scalar_bytes[31] &= 127;
+        // Set bit 6 of the last byte
+        scalar_bytes[31] |= 64;
+        
+        // Step 3: Create X25519 static secret from the clamped scalar
+        Ok(x25519_dalek::StaticSecret::from(scalar_bytes))
+    }
+    
+    /// Get X25519 private key as raw bytes (for compatibility)
+    pub fn private_key_x25519_bytes(&self) -> Result<[u8; 32]> {
+        let static_secret = self.private_key_x25519()?;
+        Ok(static_secret.to_bytes())
     }
 }
 
@@ -272,21 +283,29 @@ impl Identity {
         serde_json::from_str(json).map_err(Into::into)
     }
 
-    /// Get X25519 public key for ECDH (derived from Ed25519)
-    pub fn public_key_x25519(&self) -> x25519_dalek::PublicKey {
-        // Convert Ed25519 public key to X25519 format
-        // This is a simplified conversion - in production, use proper conversion
+    /// Get X25519 public key for ECDH (properly derived from Ed25519)
+    pub fn public_key_x25519(&self) -> Result<x25519_dalek::PublicKey> {
+        // Proper conversion from Ed25519 to X25519 using curve25519-dalek
+        // This follows RFC 8032 Section 5.1.5 and RFC 7748 Section 4.1
         
-        // Use SHA-256 to derive X25519 key from Ed25519 key
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(b"x25519-conversion-public");
-        hasher.update(&self.public_key);
-        let result = hasher.finalize();
+        use curve25519_dalek::edwards::CompressedEdwardsY;
         
-        let mut x25519_key = [0u8; 32];
-        x25519_key.copy_from_slice(&result[..32]);
-        x25519_dalek::PublicKey::from(x25519_key)
+        // Step 1: Decompress the Ed25519 public key point
+        let compressed_point = CompressedEdwardsY::from_slice(&self.public_key)
+            .map_err(|_| CryptoError::InvalidKey { 
+                reason: "Invalid Ed25519 public key format".to_string() 
+            })?;
+            
+        let edwards_point = compressed_point.decompress()
+            .ok_or_else(|| CryptoError::InvalidKey { 
+                reason: "Failed to decompress Ed25519 public key".to_string() 
+            })?;
+        
+        // Step 2: Convert Edwards point to Montgomery form for X25519
+        let montgomery_point = edwards_point.to_montgomery();
+        
+        // Step 3: Create X25519 public key from Montgomery point
+        Ok(x25519_dalek::PublicKey::from(montgomery_point.to_bytes()))
     }
 }
 

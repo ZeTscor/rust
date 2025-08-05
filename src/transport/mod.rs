@@ -10,6 +10,9 @@ pub mod p2p_simple;
 pub mod protocol;
 pub mod reliability;
 pub mod request_response;
+pub mod simple_request_response;
+// pub mod real_request_response; // Disabled due to libp2p 0.53 compatibility issues
+pub mod working_request_response;
 pub mod encrypted_transport;
 pub mod simple;
 

@@ -153,13 +153,24 @@ impl EncryptedTransport {
         // Perform ECDH key exchange - need to clone the EphemeralSecret or use it directly
         // Create a new secret from the same bytes if we need to reuse it later
         let shared_secret = {
-            // For now, we'll consume the ephemeral secret and create a new one if needed later
-            let secret_key = x25519_dalek::StaticSecret::from(self.key_manager.identity_keypair.private_key_x25519());
-            secret_key.diffie_hellman(&peer_identity.public_key_x25519())
+            // Use proper cryptographic conversion for ECDH
+            let secret_key = self.key_manager.identity_keypair.private_key_x25519()
+                .map_err(|e| NetworkError::CryptoError { 
+                    reason: format!("Failed to get X25519 private key: {}", e) 
+                })?;
+            let peer_public_key = peer_identity.public_key_x25519()
+                .map_err(|e| NetworkError::CryptoError { 
+                    reason: format!("Failed to get peer X25519 public key: {}", e) 
+                })?;
+            secret_key.diffie_hellman(&peer_public_key)
         };
         
         // Derive encryption key using HKDF
-        let encryption_key = self.derive_encryption_key(&shared_secret, ephemeral_public, &peer_identity.public_key_x25519())?;
+        let peer_public_key = peer_identity.public_key_x25519()
+            .map_err(|e| NetworkError::CryptoError { 
+                reason: format!("Failed to get peer X25519 public key for key derivation: {}", e) 
+            })?;
+        let encryption_key = self.derive_encryption_key(&shared_secret, ephemeral_public, &peer_public_key)?;
 
         // Serialize the request
         let plaintext = bincode::serialize(&request)
@@ -198,7 +209,10 @@ impl EncryptedTransport {
         let sender_ephemeral_public = PublicKey::from(encrypted_request.envelope.ephemeral_public_key);
 
         // Use our identity private key for ECDH
-        let our_private_key = x25519_dalek::StaticSecret::from(self.key_manager.identity_keypair.private_key_x25519());
+        let our_private_key = self.key_manager.identity_keypair.private_key_x25519()
+            .map_err(|e| NetworkError::CryptoError { 
+                reason: format!("Failed to get X25519 private key for request decryption: {}", e) 
+            })?;
         let shared_secret = our_private_key.diffie_hellman(&sender_ephemeral_public);
 
         // Derive the same encryption key
@@ -243,7 +257,10 @@ impl EncryptedTransport {
         let sender_ephemeral_public = PublicKey::from(original_ephemeral_key);
         
         // Use our identity private key for ECDH
-        let our_private_key = x25519_dalek::StaticSecret::from(self.key_manager.identity_keypair.private_key_x25519());
+        let our_private_key = self.key_manager.identity_keypair.private_key_x25519()
+            .map_err(|e| NetworkError::CryptoError { 
+                reason: format!("Failed to get X25519 private key for decryption: {}", e) 
+            })?;
         let shared_secret = our_private_key.diffie_hellman(&sender_ephemeral_public);
 
         // Derive encryption key (same as used for the request)
@@ -288,7 +305,10 @@ impl EncryptedTransport {
         let peer_public = PublicKey::from(encrypted_response.envelope.ephemeral_public_key);
 
         // Perform ECDH using our identity private key
-        let our_secret_key = x25519_dalek::StaticSecret::from(self.key_manager.identity_keypair.private_key_x25519());
+        let our_secret_key = self.key_manager.identity_keypair.private_key_x25519()
+            .map_err(|e| NetworkError::CryptoError { 
+                reason: format!("Failed to get X25519 private key: {}", e) 
+            })?;
         let shared_secret = our_secret_key.diffie_hellman(&peer_public);
 
         // Get our ephemeral public key

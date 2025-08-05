@@ -11,7 +11,7 @@ use crate::{
     peer::{PeerManager, PeerInfo, PeerStatus},
     session::SessionManager,
     storage::{MessageStore, StoredMessage, MessageStatus},
-    transport::{SimpleP2PTransport, P2PMessage, MessageType, AckStatus},
+    transport::{P2PTransport, P2PMessage, MessageType, AckStatus},
     utils::{MessengerConfig, MessengerError, NetworkError, Result},
 };
 use chrono::Utc;
@@ -26,7 +26,7 @@ pub struct App {
     /// User profile (identity and keys)
     user_profile: UserProfile,
     /// P2P transport layer
-    transport: SimpleP2PTransport,
+    transport: P2PTransport,
     /// Session manager for Double Ratchet sessions
     pub session_manager: Arc<RwLock<SessionManager>>,
     /// Prekey manager for X3DH
@@ -102,7 +102,7 @@ impl App {
         let user_profile = Self::load_or_create_profile(&config)?;
         
         // Create transport
-        let transport = SimpleP2PTransport::new(config.clone()).await?;
+        let transport = P2PTransport::new(config.clone()).await?;
         
         // Create managers
         let session_manager = Arc::new(RwLock::new(SessionManager::default()));
@@ -143,7 +143,7 @@ impl App {
         let user_profile = Self::load_or_create_profile(&config)?;
         
         // Create transport
-        let transport = SimpleP2PTransport::new(config.clone()).await?;
+        let transport = P2PTransport::new(config.clone()).await?;
         
         // Create managers
         let session_manager = Arc::new(RwLock::new(SessionManager::default()));
@@ -184,12 +184,12 @@ impl App {
     }
 
     /// Get the transport reference
-    pub fn transport(&self) -> &SimpleP2PTransport {
+    pub fn transport(&self) -> &P2PTransport {
         &self.transport
     }
 
     /// Get mutable transport reference
-    pub fn transport_mut(&mut self) -> &mut SimpleP2PTransport {
+    pub fn transport_mut(&mut self) -> &mut P2PTransport {
         &mut self.transport
     }
 
@@ -235,21 +235,9 @@ impl App {
             }))?;
         self.transport.start_listening(listen_addr)?;
 
-        // Connect to bootstrap nodes for network connectivity
-        if !self.config.network.bootstrap_nodes.is_empty() {
-            log::info!("Connecting to {} bootstrap nodes...", self.config.network.bootstrap_nodes.len());
-            self.transport.connect_to_bootstrap_nodes(&self.config.network.bootstrap_nodes)?;
-        }
-
-        // Start discovery
-        {
-            let mut discovery = self.discovery_manager.write().await;
-            for bootstrap in &self.config.network.bootstrap_nodes {
-                if let Ok(addr) = bootstrap.parse() {
-                    discovery.add_bootstrap_node(addr);
-                }
-            }
-        }
+        // Start discovery with bootstrap infrastructure
+        log::info!("Starting network discovery with bootstrap infrastructure...");
+        self.transport.start_discovery().await?;
 
         // Generate initial prekey bundle
         {
@@ -513,9 +501,19 @@ impl App {
             let mut signed_message = p2p_message;
             signed_message.sign(&self.user_profile.keypair)?;
             
-            // Send via transport (this is simplified)
+            // Send via transport
             let message_id = signed_message.message_id;
-            // self.transport.send_message(&peer_id, signed_message).await?;
+            
+            // We need to find the peer_id for this recipient_id
+            let peer_id = {
+                let peer_manager = self.peer_manager.read().await;
+                peer_manager.find_peer_by_user_id(&recipient_id)
+                    .ok_or_else(|| MessengerError::Network(NetworkError::PeerNotFound {
+                        peer_id: recipient_id.to_string(),
+                    }))?
+            };
+            
+            self.transport.send_message(&peer_id, signed_message).await?;
             
             Ok(message_id)
         } else {

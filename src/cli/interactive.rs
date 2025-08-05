@@ -132,12 +132,10 @@ impl InteractiveCLI {
                     return;
                 }
                 
-                // Connect to bootstrap nodes
-                if !config.network.bootstrap_nodes.is_empty() {
-                    log::info!("Interactive CLI: Connecting to {} bootstrap nodes...", config.network.bootstrap_nodes.len());
-                    if let Err(e) = app.transport_mut().connect_to_bootstrap_nodes(&config.network.bootstrap_nodes) {
-                        log::error!("Failed to connect to bootstrap nodes: {}", e);
-                    }
+                // Start discovery with bootstrap infrastructure
+                log::info!("Interactive CLI: Starting network discovery...");
+                if let Err(e) = app.transport_mut().start_discovery().await {
+                    log::error!("Failed to start discovery: {}", e);
                 }
                 
                 log::info!("Interactive CLI: Transport setup completed");

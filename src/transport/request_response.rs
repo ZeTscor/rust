@@ -7,6 +7,8 @@
 use crate::transport::P2PMessage;
 use crate::utils::{NetworkError, Result};
 use futures::prelude::*;
+use futures::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt};
+use std::io;
 use libp2p::request_response::{Event as RequestResponseEvent, Message as RequestResponseMessage, ResponseChannel, OutboundRequestId, InboundRequestId};
 use libp2p::{PeerId, Swarm};
 use serde::{Deserialize, Serialize};
@@ -106,14 +108,14 @@ impl Default for RequestMetadata {
 }
 
 /// Implement the libp2p codec for our messenger protocol
-/// TODO: Fix lifetime issues
+/// TODO: Fix libp2p 0.53 compatibility issues  
 /*
-impl request_response::Codec for MessengerCodec {
+impl libp2p::request_response::Codec for MessengerCodec {
     type Protocol = MessengerProtocol;
     type Request = MessengerRequest;
     type Response = MessengerResponse;
 
-    async fn read_request<T>(&mut self, _: &MessengerProtocol, io: &mut T) -> io::Result<Self::Request>
+    async fn read_request<T>(&mut self, _: &MessengerProtocol, io: &mut T) -> std::io::Result<Self::Request>
     where
         T: AsyncRead + Unpin + Send,
     {
@@ -142,7 +144,7 @@ impl request_response::Codec for MessengerCodec {
         })
     }
 
-    async fn read_response<T>(&mut self, _: &MessengerProtocol, io: &mut T) -> io::Result<Self::Response>
+    async fn read_response<T>(&mut self, _: &MessengerProtocol, io: &mut T) -> std::io::Result<Self::Response>
     where
         T: AsyncRead + Unpin + Send,
     {
@@ -171,7 +173,7 @@ impl request_response::Codec for MessengerCodec {
         })
     }
 
-    async fn write_request<T>(&mut self, _: &MessengerProtocol, io: &mut T, req: Self::Request) -> io::Result<()>
+    async fn write_request<T>(&mut self, _: &MessengerProtocol, io: &mut T, req: Self::Request) -> std::io::Result<()>
     where
         T: AsyncWrite + Unpin + Send,
     {
@@ -201,7 +203,7 @@ impl request_response::Codec for MessengerCodec {
         Ok(())
     }
 
-    async fn write_response<T>(&mut self, _: &MessengerProtocol, io: &mut T, resp: Self::Response) -> io::Result<()>
+    async fn write_response<T>(&mut self, _: &MessengerProtocol, io: &mut T, resp: Self::Response) -> std::io::Result<()>
     where
         T: AsyncWrite + Unpin + Send,
     {
@@ -242,6 +244,13 @@ impl AsRef<str> for MessengerProtocol {
         "/messenger/req-resp/1.0.0"
     }
 }
+
+// TODO: Fix protocol name implementation for libp2p 0.53
+// impl libp2p::StreamProtocol for MessengerProtocol {
+//     fn protocol_name(&self) -> &str {
+//         "/messenger/req-resp/1.0.0"
+//     }
+// }
 
 /// Request-Response manager for handling P2P messaging
 pub struct RequestResponseManager {
